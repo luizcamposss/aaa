@@ -1,0 +1,6 @@
+# Python 3.9 a 3.14 (testado com 3.11). O mediapipe já traz o opencv-contrib-python.
+mediapipe==1.2.3
+opencv-contrib-python>=5  # OpenCV 5: putText com acentos
+paho-mqtt>=2.1,<3
+PyYAML>=6.0
+pytest>=8

@@ -1,0 +1,4 @@
+# Copie para config.local.yaml (fora do git) e troque o prefixo.
+# Deve ser IGUAL ao MQTT_TOPIC_PREFIX do esp32/include/secrets.h.
+mqtt:
+  topic_prefix: mesa-ajuste-TROQUE-ISTO

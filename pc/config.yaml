@@ -1,0 +1,73 @@
+# Configuração do lado PC. Caminhos relativos são relativos a esta pasta (pc/).
+
+camera:
+  index: 0            # índice da webcam (0, 1, 2...)
+  width: 1280
+  height: 720
+  mirror: true        # espelha a imagem (fica mais natural na tela)
+
+mqtt:
+  # Broker público da HiveMQ (o mesmo do cliente web mqtt-dashboard.com).
+  host: broker.hivemq.com
+  port: 1883
+  # O broker é PÚBLICO: qualquer pessoa pode publicar em qualquer tópico. Use um prefixo
+  # único e difícil de adivinhar, IGUAL ao MQTT_TOPIC_PREFIX do esp32/include/secrets.h.
+  # NÃO coloque o prefixo aqui (este arquivo vai para o git): defina em config.local.yaml
+  # (copie config.local.example.yaml). Vazio = tópicos "mesa/..." (inseguro em broker público).
+  topic_prefix: ""
+  client_id: mesa-pc
+  keepalive: 10
+  heartbeat_interval_s: 1.0
+  resync_after_s: 2.0   # status do ESP32 divergente por este tempo -> reenvia o comando
+  on_exit: STOP         # comando ao sair: STOP (para o motor) ou OFF (desce; o watchdog
+                        # do ESP32 corta a descida 5 s depois que o heartbeat para)
+  # Usados só se topic_prefix estiver vazio:
+  topics:
+    comando: mesa/comando
+    heartbeat: mesa/heartbeat
+    status: mesa/status
+    conexao: mesa/conexao
+
+pose:
+  model: lite          # lite | full | heavy (mais pesado = mais preciso e mais lento)
+  model_dir: models    # o .task é baixado aqui na primeira execução
+  min_visibility: 0.5  # confiança mínima para usar um ombro
+
+classifier:
+  # auto: aprende sozinho a sua posição sentada (sem calibrar). Mede quanto os ombros
+  #       sobem, em larguras de ombro, então funciona com a câmera em qualquer altura.
+  # calibrated: modo antigo, calibração manual com as teclas s / e.
+  mode: auto
+  stand_rise: 0.7          # auto: ombros subiram 0,7 largura de ombro -> em pé
+  sit_rise: 0.4            # auto: abaixo de 0,4 -> sentado (entre os dois: mantém)
+  learn_seconds: 2.0
+  relearn_seconds: 5.0
+  forget_after_absent_s: 60
+  stable_seconds: 3.0      # a nova postura precisa se manter por este tempo
+  no_person_seconds: 5.0   # ninguém detectado por este tempo -> OFF
+  hysteresis: 0.15         # (calibrated) fração da distância sentado<->em pé usada como margem
+  min_calibration_gap: 0.03  # diferença mínima (normalizada) entre as duas calibrações
+  knee_min_visibility: 0.7
+  knee_sitting_max_deg: 130  # joelho mais dobrado que isso = sentado
+  knee_standing_min_deg: 160 # joelho mais esticado que isso = em pé
+
+calibration:
+  file: calibration.json
+  sample_seconds: 2.0      # duração da coleta ao apertar s / e
+
+confirmation:
+  # Antes de mover a mesa, avisa (tela + voz) e espera a pessoa ABRIR A MÃO.
+  # "Ninguém no quadro -> OFF" continua automático, sem gesto (segurança).
+  enabled: true
+  hold_seconds: 0.8        # tempo com a mão aberta para confirmar
+  reminder_seconds: 20     # repete o aviso falado enquanto espera (0 = não repete)
+  gesture_min_score: 0.6   # confiança mínima do gesto "mão aberta"
+  msg_up: "Você ficou de pé. Abra a mão para subir a mesa."
+  msg_down: "Você sentou. Ajuste a coluna na cadeira, com as costas apoiadas no encosto. Depois, abra a mão para descer a mesa."
+  msg_confirmed_up: "Subindo a mesa."
+  msg_confirmed_down: "Descendo a mesa."
+
+voice:
+  enabled: true
+  voice: pt-BR     # cultura ou parte do nome da voz (ex.: Maria, Daniel)
+  rate: 0          # -10 (lenta) a 10 (rápida)

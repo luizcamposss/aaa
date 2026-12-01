@@ -1,0 +1,16 @@
+{
+  "folders": [
+    { "name": "esp32 (firmware)", "path": "esp32" },
+    { "name": "pc (Python)", "path": "pc" },
+    { "name": "raiz (README)", "path": "." }
+  ],
+  "settings": {
+    "python.defaultInterpreterPath": "${workspaceFolder:pc (Python)}/.venv/Scripts/python.exe",
+    "python.testing.pytestEnabled": true,
+    "python.testing.cwd": "${workspaceFolder:pc (Python)}",
+    "files.exclude": {
+      "esp32": true,
+      "pc": true
+    }
+  }
+}

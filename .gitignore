@@ -1,0 +1,13 @@
+# Segredos (credenciais Wi-Fi, prefixo dos tópicos MQTT)
+esp32/include/secrets.h
+pc/config.local.yaml
+
+# Build / ambiente
+esp32/.pio/
+pc/.venv/
+__pycache__/
+.pytest_cache/
+
+# Gerados em tempo de execução
+pc/models/
+pc/calibration.json
