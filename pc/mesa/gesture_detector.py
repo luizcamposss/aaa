@@ -1,6 +1,10 @@
-"""Detecção de mão aberta com MediaPipe Gesture Recognizer (Tasks API).
+"""Reconhecimento de gestos da mão com MediaPipe Gesture Recognizer (Tasks API).
 
-O modelo já classifica gestos prontos; usamos a categoria "Open_Palm".
+O modelo já classifica gestos prontos. Usamos:
+  Open_Palm   -> confirma o ajuste pedido na tela
+  Closed_Fist -> para a mesa e pausa / retoma o automático
+  Thumb_Up    -> sobe a mesa (manual)
+  Thumb_Down  -> desce a mesa (manual)
 """
 from __future__ import annotations
 
@@ -20,6 +24,11 @@ log = logging.getLogger("gesto")
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/gesture_recognizer/"
              "gesture_recognizer/float16/latest/gesture_recognizer.task")
 
+OPEN_PALM = "Open_Palm"
+CLOSED_FIST = "Closed_Fist"
+THUMB_UP = "Thumb_Up"
+THUMB_DOWN = "Thumb_Down"
+
 
 def ensure_gesture_model(model_dir: Path) -> Path:
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -32,7 +41,7 @@ def ensure_gesture_model(model_dir: Path) -> Path:
     return path
 
 
-class OpenPalmDetector:
+class HandGestureDetector:
     def __init__(self, model_path: Path, min_score: float = 0.6):
         self.min_score = min_score
         options = vision.GestureRecognizerOptions(
@@ -46,11 +55,9 @@ class OpenPalmDetector:
         self.recognizer = vision.GestureRecognizer.create_from_options(options)
         self._t0 = time.monotonic()
         self._last_ts = -1
-        self.last_score = 0.0
-        self.hands_seen = 0
 
-    def detect(self, frame_bgr: np.ndarray) -> bool:
-        """True se alguma mão visível estiver aberta (Open_Palm) com confiança suficiente."""
+    def detect(self, frame_bgr: np.ndarray) -> frozenset[str]:
+        """Gestos reconhecidos neste quadro (um por mão), com confiança >= min_score."""
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         ts = int((time.monotonic() - self._t0) * 1000)
@@ -58,14 +65,11 @@ class OpenPalmDetector:
             ts = self._last_ts + 1
         self._last_ts = ts
         result = self.recognizer.recognize_for_video(image, ts)
-        self.hands_seen = len(result.gestures)
-        best = 0.0
+        found = set()
         for hand in result.gestures:
-            for cat in hand:
-                if cat.category_name == "Open_Palm":
-                    best = max(best, cat.score)
-        self.last_score = best
-        return best >= self.min_score
+            if hand and hand[0].score >= self.min_score and hand[0].category_name != "None":
+                found.add(hand[0].category_name)
+        return frozenset(found)
 
     def close(self) -> None:
         self.recognizer.close()

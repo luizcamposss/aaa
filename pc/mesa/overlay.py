@@ -23,7 +23,7 @@ ORANGE = (40, 140, 255)
 @dataclass
 class OverlayState:
     posture: Posture
-    table_state: str                 # ON / OFF (estado estável decidido)
+    table_state: str                 # ON / OFF / STOP (comando desejado)
     candidate: Optional[str]         # troca em andamento
     progress: float                  # 0..1
     stable_seconds: float
@@ -52,6 +52,15 @@ class OverlayState:
     auto_mode: bool = False          # sem calibração manual (aprende sozinho)
     learning: Optional[float] = None # 0..1 enquanto aprende a posição sentada
     rise: Optional[float] = None     # subida dos ombros em larguras de ombro
+    edge_margin: Optional[float] = None  # faixa de borda vigiada (None = desligado)
+    edge_active: bool = False        # pessoa na borda -> mesa parada
+    gesture: Optional[str] = None    # gesto de comando sendo segurado
+    gesture_progress: float = 0.0
+    gestures_enabled: bool = True
+
+GESTURE_NAMES = {"Closed_Fist": "punho fechado: parar/retomar",
+                 "Thumb_Up": "polegar p/ cima: subir",
+                 "Thumb_Down": "polegar p/ baixo: descer"}
 
 
 def _text(img, txt, org, color=WHITE, scale=0.6, thick=1):
@@ -126,8 +135,43 @@ def draw_prompt(img: np.ndarray, s: OverlayState) -> None:
     _text(img, label, (bx + 8, by + 17), WHITE, 0.55)
 
 
+def draw_edges(img: np.ndarray, s: OverlayState) -> None:
+    """Faixas da borda vigiada: discretas normalmente, vermelhas com a pessoa nelas."""
+    if s.edge_margin is None:
+        return
+    h, w = img.shape[:2]
+    mx, my = int(s.edge_margin * w), int(s.edge_margin * h)
+    if s.edge_active:
+        overlay = img.copy()
+        for x0, y0, x1, y1 in ((0, 0, mx, h), (w - mx, 0, w, h), (0, h - my, w, h)):
+            cv2.rectangle(overlay, (x0, y0), (x1, y1), RED, -1)
+        cv2.addWeighted(overlay, 0.45, img, 0.55, 0, img)
+        cv2.rectangle(img, (mx, 0), (w - mx, h - my), RED, 3)
+        _text(img, "SAINDO DA IMAGEM: MESA PARADA", (w // 2 - 250, h // 2 - 20), RED, 1.0, 2)
+        _text(img, "volte para o centro", (w // 2 - 120, h // 2 + 15), WHITE, 0.8, 2)
+    else:
+        for x in (mx, w - mx):
+            for y in range(0, h - my, 24):
+                cv2.line(img, (x, y), (x, min(y + 12, h - my)), (90, 90, 160), 1, cv2.LINE_AA)
+        for x in range(mx, w - mx, 24):
+            cv2.line(img, (x, h - my), (min(x + 12, w - mx), h - my), (90, 90, 160), 1, cv2.LINE_AA)
+
+
+def draw_gesture(img: np.ndarray, s: OverlayState) -> None:
+    """Barra do gesto de comando sendo segurado (punho / polegar)."""
+    if not s.gesture or s.gesture_progress <= 0:
+        return
+    h, w = img.shape[:2]
+    bw, bh = 360, 22
+    bx, by = w - bw - 20, 20
+    cv2.rectangle(img, (bx, by), (bx + bw, by + bh), GRAY, 1)
+    cv2.rectangle(img, (bx, by), (bx + int(bw * s.gesture_progress), by + bh), ORANGE, -1)
+    _text(img, GESTURE_NAMES.get(s.gesture, s.gesture) + "...", (bx, by + bh + 22), ORANGE, 0.6, 2)
+
+
 def draw_overlay(img: np.ndarray, s: OverlayState) -> None:
     h, w = img.shape[:2]
+    draw_edges(img, s)
 
     # --- linhas de calibração ---
     if s.calib_standing is not None:
@@ -157,8 +201,11 @@ def draw_overlay(img: np.ndarray, s: OverlayState) -> None:
     pcolor = {Posture.STANDING: GREEN, Posture.SITTING: CYAN}.get(s.posture, GRAY)
     _text(img, f"Postura: {s.posture.value}", (12, 30), pcolor, 0.8, 2)
 
-    mesa_txt = "ALTA (ON)" if s.table_state == "ON" else "BAIXA (OFF)"
-    mode = "MANUAL" if s.manual else "AUTO"
+    mesa_txt = {"ON": "ALTA (ON)", "OFF": "BAIXA (OFF)"}.get(s.table_state, "PARADA (STOP)")
+    if not s.manual:
+        mode = "AUTO"
+    else:
+        mode = "PAUSADO" if s.table_state == "STOP" else "MANUAL"
     _text(img, f"Mesa: {mesa_txt}   [{mode}]", (12, 60), ORANGE if s.manual else WHITE, 0.6, 1)
 
     # barra de estabilidade
@@ -208,11 +255,16 @@ def draw_overlay(img: np.ndarray, s: OverlayState) -> None:
         _text(img, msg, (w // 2 - 330, h // 2 + 50), YELLOW, 0.8, 2)
     elif s.band is None:
         _text(img, "Sem calibração: sente e aperte S, fique em pé e aperte E",
-              (12, h - 40), YELLOW, 0.6, 1)
+              (12, h - 88), YELLOW, 0.6, 1)
     if s.message:
         _text(img, s.message, (12, h - 64), YELLOW, 0.6, 1)
     if s.prompt:
         draw_prompt(img, s)
+    draw_gesture(img, s)
 
-    help_txt = ("r: reaprender" if s.auto_mode else "s/e: calibrar") + "  m: manual"         + ("  1: ON  0: OFF" if s.manual else "") + "  q: sair"
+    if s.gestures_enabled:
+        _text(img, "Gestos: punho = parar/retomar   polegar p/ cima = subir   p/ baixo = descer",
+              (12, h - 38), WHITE, 0.55)
+    help_txt = (("r: reaprender" if s.auto_mode else "s/e: calibrar")
+                + "  espaço: parar  m: pausa/auto  1: subir  0: descer  q: sair")
     _text(img, help_txt, (12, h - 14), WHITE, 0.55)

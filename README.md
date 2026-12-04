@@ -215,14 +215,38 @@ Testes unitários (não precisam de câmera nem broker):
 `RunningMode.VIDEO`. A API legada `mp.solutions.pose` nem existe mais no mediapipe 1.x.
 O esqueleto é desenhado com OpenCV a partir de `PoseLandmarksConnections`.
 
+### Gestos
+
+Segure o gesto por ~1 s (uma barra laranja no canto superior direito mostra o progresso):
+
+| Gesto | Ação |
+|-------|------|
+| ✋ **mão aberta** | confirma o ajuste pedido na tela (subir ao ficar de pé / descer ao sentar) |
+| ✊ **punho fechado** | **PARA** a mesa (`STOP`) e **pausa** o automático: nada mais é enviado sozinho |
+| ✊ punho de novo (já pausado) | volta ao **automático** (se a mesa parou no meio, pede a mão aberta de novo) |
+| 👍 **polegar p/ cima** | **sobe** a mesa (manual; o automático fica pausado) |
+| 👎 **polegar p/ baixo** | **desce** a mesa (manual) |
+
+Depois de um polegar, um punho para a mesa; outro punho volta ao automático.
+
+### Borda da imagem
+
+Se o nariz ou os ombros entram na faixa da **lateral** ou da parte de **baixo** da imagem
+(4% por padrão, linhas tracejadas na tela), a mesa **para na hora** (`STOP`) e a tela fica
+vermelha. Ao voltar para o centro (1 s), nada se move sozinho: se a mesa parou no meio,
+o aviso + mão aberta aparece de novo. A borda de **cima** não conta, porque ficar de pé
+tira os ombros do quadro por cima. Ajuste a câmera até você ficar centralizado, longe
+das linhas tracejadas.
+
 ### Teclas
 
 | Tecla | Ação |
 |-------|------|
-| `s` | calibra **sentado** (coleta 2 s da altura dos ombros) |
-| `e` | calibra **em pé** |
-| `m` | alterna modo manual / automático |
-| `1` / `0` | (modo manual) `ON` / `OFF` |
+| `espaço` | **para** a mesa e pausa o automático (igual ao punho) |
+| `m` | pausa / volta ao automático |
+| `1` / `0` | sobe / desce (manual, igual ao polegar) |
+| `r` | reaprende a posição sentada (modo automático) |
+| `s` / `e` | calibra sentado / em pé (só no modo `calibrated`) |
 | `q` ou `Esc` | sai: envia `STOP` e desconecta |
 
 Fechar a janela no X ou dar Ctrl+C também encerra de forma limpa.
@@ -244,6 +268,8 @@ Fechar a janela no X ou dar Ctrl+C também encerra de forma limpa.
 | `classifier.no_person_seconds` | 5 | ninguém no quadro por este tempo → `OFF` |
 | `classifier.hysteresis` | 0.15 | margem: fração da distância entre as calibrações |
 | `pose.model` | lite | `lite` / `full` / `heavy` |
+| `gestures.enabled` / `hold_seconds` | true / 1.0 | punho e polegar; tempo segurando |
+| `edge.enabled` / `margin` | true / 0.04 | parar na borda; largura da faixa |
 
 ### Como a postura é decidida
 
@@ -264,7 +290,8 @@ Fechar a janela no X ou dar Ctrl+C também encerra de forma limpa.
 
 **Posicionamento**
 
-- Câmera de frente, na altura da tela, enquadrando **cabeça e ombros nas duas posturas**.
+- Câmera de frente, na altura da tela, com você **centralizado** (longe das linhas tracejadas
+  das laterais: entrar nelas para a mesa), enquadrando **cabeça e ombros**.
   Em pé, os ombros não podem sair pelo topo da imagem: se saírem, incline a câmera
   um pouco para cima ou afaste-a.
 - Evite luz forte atrás de você (janela), porque ela derruba a confiança da detecção.
@@ -321,6 +348,26 @@ D25 ─────────────► IN2   → relé 2 = DESCER
 - **Intertravamento em hardware (recomendado):** além do intertravamento do firmware, você
   pode passar o comum do relé DESCER pelo contato **NF** do relé SUBIR. Assim, mesmo com
   uma falha, os dois botões nunca ficam "apertados" juntos.
+- **Alimentação:** se o ESP32 reinicia/cai do MQTT quando o relé liga (status para em
+  `SUBINDO`/`DESCENDO` e vira `offline`), é queda de tensão. Alimente o VCC do módulo relé
+  com uma fonte de 5 V separada (GND em comum), use 470 µF entre VIN e GND do ESP32 e uma
+  fonte de 5 V ≥ 1 A.
+
+### Chaves de fim de curso (opcionais)
+
+```
+ESP32
+D32 ──── chave NA ──── GND     (TOPO: mesa no alto)
+D33 ──── chave NA ──── GND     (BASE: mesa embaixo)
+```
+
+- Pull-up interno: acionada = LOW. Ao tocar a chave no sentido do movimento, o motor
+  **para na hora** e a posição fica conhecida (`ON` no topo, `OFF` na base). O outro
+  sentido continua liberado.
+- Sem chaves ligadas, nada muda: vale só o tempo (`TEMPO_SUBIDA_MS` / `TEMPO_DESCIDA_MS`),
+  que com chaves passa a ser só um limite de segurança.
+- Desligue em `config.h` com `USAR_FIM_DE_CURSO = false`. Use fio blindado ou trançado se o
+  cabo passar perto do motor.
 
 ## Critérios de aceite e como verificar
 

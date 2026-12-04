@@ -30,7 +30,7 @@ class MqttConfig:
     topic_prefix: str = ""   # se definido, os tópicos viram "<prefixo>/comando" etc.
     port: int = 1883
     client_id: str = "mesa-pc"
-    keepalive: int = 10
+    keepalive: int = 30
     heartbeat_interval_s: float = 1.0
     resync_after_s: float = 2.0
     on_exit: str = "STOP"
@@ -81,6 +81,26 @@ class ConfirmationConfig:
 
 
 @dataclass
+class GesturesConfig:
+    # punho fechado = para a mesa e pausa/retoma o automático; polegar = sobe/desce (manual)
+    enabled: bool = True
+    hold_seconds: float = 1.0
+    msg_pause: str = ("Mesa parada. Controle automático pausado. Polegar para cima sobe, "
+                      "polegar para baixo desce. Feche a mão de novo para voltar ao automático.")
+    msg_resume: str = "Controle automático ligado."
+
+
+@dataclass
+class EdgeConfig:
+    # pessoa saindo pela lateral (ou pela parte de baixo) da imagem -> a mesa para
+    enabled: bool = True
+    margin: float = 0.04          # faixa da borda, em fração da largura/altura da imagem
+    enter_seconds: float = 0.2
+    exit_seconds: float = 1.0
+    msg_stop: str = "Você está saindo da imagem. Mesa parada. Volte para o centro."
+
+
+@dataclass
 class VoiceConfig:
     enabled: bool = True
     voice: str = "pt-BR"
@@ -95,6 +115,8 @@ class Config:
     classifier: ClassifierConfig = field(default_factory=ClassifierConfig)
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     confirmation: ConfirmationConfig = field(default_factory=ConfirmationConfig)
+    gestures: GesturesConfig = field(default_factory=GesturesConfig)
+    edge: EdgeConfig = field(default_factory=EdgeConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     base_dir: Path = Path(".")
 

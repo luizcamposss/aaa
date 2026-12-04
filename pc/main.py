@@ -1,16 +1,22 @@
 """Mesa ajustável por visão computacional — lado PC.
 
 Uso:  python main.py [--config config.yaml] [--camera N]
-Teclas: r reaprende a posição sentada, m modo manual (1 = ON, 0 = OFF), q sai.
+Gestos (segure ~1 s):
+  mão aberta   confirma o ajuste pedido na tela
+  punho        PARA a mesa e pausa o automático; punho de novo volta ao automático
+  polegar      para cima sobe, para baixo desce (manual)
+Teclas: espaço para/pausa, m pausa/retoma, 1 sobe, 0 desce, r reaprende, q sai.
 (no modo "calibrated" do config: s / e calibram sentado / em pé)
 
-Antes de mover a mesa o programa avisa (tela + voz) e espera a pessoa abrir a mão.
+Antes de mover a mesa sozinho o programa avisa (tela + voz) e espera a mão aberta.
+Se a pessoa sair pela lateral (ou por baixo) da imagem, a mesa para na hora.
 """
 from __future__ import annotations
 
 import argparse
 import logging
 import signal
+import sys
 import time
 from pathlib import Path
 from typing import Optional
@@ -24,7 +30,10 @@ from mesa.camera import Camera
 from mesa.command_sync import CommandSync
 from mesa.config import load_config
 from mesa.confirmation import ConfirmationGate
-from mesa.gesture_detector import OpenPalmDetector, ensure_gesture_model
+from mesa.frame_edge import EdgeGuard, at_frame_edge
+from mesa.gesture_commands import GestureHold
+from mesa.gesture_detector import (CLOSED_FIST, OPEN_PALM, THUMB_DOWN, THUMB_UP,
+                                   HandGestureDetector, ensure_gesture_model)
 from mesa.mqtt_client import MesaMqtt
 from mesa.overlay import OverlayState, draw_overlay, draw_skeleton
 from mesa.pose_detector import PoseDetector, ensure_model
@@ -75,6 +84,15 @@ def main() -> int:
     ap.add_argument("--camera", type=int, help="sobrescreve camera.index")
     args = ap.parse_args()
 
+    # Windows: fora de um console "de verdade" (painel Output do VS Code, tarefa, pipe)
+    # o Python escreve em cp1252 e os acentos viram lixo. Força UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    if int(cv2.__version__.split(".")[0]) < 5:
+        print("AVISO: OpenCV < 5 não desenha acentos na janela. "
+              "Rode: pip install -r requirements.txt", file=sys.stderr)
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)-6s %(message)s", datefmt="%H:%M:%S")
     cfg = load_config(args.config)
     if args.camera is not None:
@@ -111,8 +129,11 @@ def main() -> int:
     confirmed_msgs = {"ON": conf.msg_confirmed_up, "OFF": conf.msg_confirmed_down}
 
     detector = PoseDetector(ensure_model(cfg.pose.model, cfg.path(cfg.pose.model_dir)))
-    palm = (OpenPalmDetector(ensure_gesture_model(cfg.path(cfg.pose.model_dir)), conf.gesture_min_score)
-            if conf.enabled else None)
+    gcfg, ecfg = cfg.gestures, cfg.edge
+    hands = (HandGestureDetector(ensure_gesture_model(cfg.path(cfg.pose.model_dir)), conf.gesture_min_score)
+             if conf.enabled or gcfg.enabled else None)
+    hold = GestureHold((CLOSED_FIST, THUMB_UP, THUMB_DOWN), gcfg.hold_seconds)
+    edge = EdgeGuard(ecfg.enter_seconds, ecfg.exit_seconds)
     camera = Camera(cfg.camera.index, cfg.camera.width, cfg.camera.height, cfg.camera.mirror)
     mqttc = MesaMqtt(cfg.mqtt)
     mqttc.start()
@@ -120,10 +141,10 @@ def main() -> int:
     stop = {"flag": False}
     signal.signal(signal.SIGINT, lambda *_: stop.__setitem__("flag", True))
 
-    manual = False
+    manual = False              # True = automático pausado (punho / polegar / teclas)
     learn_announced = False     # já falou "fique sentado..." neste aprendizado
     greeted_learned = False     # já falou "pronto, aprendi..."
-    manual_state = "OFF"
+    manual_state = "STOP"       # ON | OFF | STOP enquanto manual
     last_hb = float("-inf")
     seen_online_events = 0
     message: Optional[str] = None
@@ -134,6 +155,43 @@ def main() -> int:
         nonlocal message, message_until
         message, message_until = msg, now + secs
         log.info(msg)
+
+    def known_position() -> str:
+        """Onde a mesa está, se o ESP32 souber; senão STOP (exige nova confirmação)."""
+        return mqttc.esp_status if mqttc.esp_status in ("ON", "OFF") else "STOP"
+
+    def pause(now: float) -> None:
+        nonlocal manual, manual_state
+        manual, manual_state = True, "STOP"
+        gate.reset_to(gate.confirmed)   # descarta pedido pendente
+        voice.say(gcfg.msg_pause)
+        flash("PAUSADO: mesa parada. Polegar sobe/desce, punho volta ao automático", now, 6)
+
+    def resume(now: float) -> None:
+        nonlocal manual
+        manual = False
+        # a partir da posição em que a mesa ficou; se for desconhecida (parou no meio)
+        # ou diferente da postura, o aviso + mão aberta aparece de novo
+        gate.reset_to(known_position())
+        voice.say(gcfg.msg_resume)
+        flash("Controle AUTOMÁTICO", now)
+
+    def manual_move(target: str, now: float) -> None:
+        nonlocal manual, manual_state
+        if edge.active:
+            flash("Volte para o centro da imagem antes de mover a mesa", now)
+            return
+        manual, manual_state = True, target
+        gate.reset_to(gate.confirmed)
+        voice.say(confirmed_msgs[target])
+        flash(f"Manual: {'SUBIR' if target == 'ON' else 'DESCER'} (punho = parar)", now)
+
+    def toggle_pause(now: float) -> None:
+        # punho: se algo pode estar andando -> para e pausa; se já está pausado e parado -> automático
+        if manual and manual_state == "STOP":
+            resume(now)
+        else:
+            pause(now)
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     try:
@@ -185,12 +243,37 @@ def main() -> int:
                             and calibration.standing_y > calibration.sitting_y:
                         flash("Atenção: em pé ficou ABAIXO de sentado. Refazer a calibração?", now)
 
-            # --- confirmação pela mão aberta ---
-            # o reconhecedor de gestos só roda enquanto há um pedido pendente (economiza CPU)
-            palm_open = False
-            if not manual and not calibrator.which:
-                if palm is not None and gate.pending is not None and camera.ok:
-                    palm_open = palm.detect(frame)
+            # --- gestos da mão ---
+            gestures = frozenset()
+            if hands is not None and camera.ok and obs.person and not calibrator.which:
+                gestures = hands.detect(frame)
+            palm_open = OPEN_PALM in gestures
+            fired = hold.update(gestures if gcfg.enabled else (), now)
+            if fired == CLOSED_FIST:
+                toggle_pause(now)
+            elif fired == THUMB_UP:
+                manual_move("ON", now)
+            elif fired == THUMB_DOWN:
+                manual_move("OFF", now)
+
+            # --- pessoa saindo pela borda da imagem -> PARA ---
+            at_edge = ecfg.enabled and obs.person and at_frame_edge(landmarks, ecfg.margin)
+            edge_ev = edge.update(at_edge, now)
+            if edge_ev == "enter":
+                if manual:
+                    manual_state = "STOP"
+                else:
+                    gate.reset_to("STOP")
+                voice.say(ecfg.msg_stop)
+                flash("Saindo da imagem: mesa PARADA", now)
+            elif edge_ev == "exit":
+                if not manual:
+                    gate.reset_to(known_position())
+                voice.stop()
+                flash("De volta ao centro", now)
+
+            # --- confirmação pela mão aberta (só no automático) ---
+            if not manual and not calibrator.which and not edge.active:
                 events = gate.update(machine.state, palm_open, now, force=machine.absence_expired())
                 for ev in events:
                     if ev.kind in ("prompt", "reminder"):
@@ -251,13 +334,19 @@ def main() -> int:
                 message=message,
                 camera_ok=camera.ok,
                 fps=fps,
-                prompt=None if manual or gate.pending is None else prompts[gate.pending],
+                prompt=(None if manual or edge.active or gate.pending is None
+                        else prompts[gate.pending]),
                 prompt_target=gate.pending,
                 hold_progress=gate.hold_progress(),
                 palm_open=palm_open,
                 auto_mode=auto_mode,
                 learning=classifier.learning_progress() if auto_mode else None,
                 rise=classifier.last_rise if auto_mode else None,
+                edge_margin=ecfg.margin if ecfg.enabled else None,
+                edge_active=edge.active,
+                gesture=hold.current,
+                gesture_progress=hold.progress(),
+                gestures_enabled=gcfg.enabled,
             ))
             cv2.imshow(WINDOW, frame)
 
@@ -277,21 +366,16 @@ def main() -> int:
                 calibrator.start("standing", now)
                 flash("Calibrando EM PÉ: fique em pé e parado", now, cfg.calibration.sample_seconds)
             elif key == ord("m"):
-                manual = not manual
                 if manual:
-                    manual_state = gate.confirmed
-                    gate.reset_to(gate.confirmed)   # descarta pedido pendente
-                    voice.stop()
-                    flash("Modo MANUAL: 1 = ON, 0 = OFF", now)
+                    resume(now)
                 else:
-                    # volta ao automático a partir da posição em que a mesa ficou;
-                    # se a postura for diferente, o aviso + mão aberta aparece de novo
-                    gate.reset_to(manual_state)
-                    flash(f"Modo AUTO (mesa: {manual_state})", now)
-            elif manual and key == ord("1"):
-                manual_state = "ON"
-            elif manual and key == ord("0"):
-                manual_state = "OFF"
+                    pause(now)
+            elif key == ord(" "):
+                pause(now)
+            elif key == ord("1"):
+                manual_move("ON", now)
+            elif key == ord("0"):
+                manual_move("OFF", now)
 
             if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break   # janela fechada no X
@@ -300,8 +384,8 @@ def main() -> int:
         mqttc.stop(final_command=cfg.mqtt.on_exit)
         camera.release()
         detector.close()
-        if palm is not None:
-            palm.close()
+        if hands is not None:
+            hands.close()
         voice.stop()
         cv2.destroyAllWindows()
     return 0

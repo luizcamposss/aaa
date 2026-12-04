@@ -62,6 +62,7 @@ class MesaMqtt:
         elif final_command:
             log.warning("broker desconectado: comando final %s NÃO enviado "
                         "(o watchdog do ESP32 para o motor em 5 s)", final_command)
+        self._stopping = True
         self.client.disconnect()
         self.client.loop_stop()
 
@@ -99,7 +100,10 @@ class MesaMqtt:
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         if self.connected:
-            log.warning("desconectado do broker (%s); reconectando...", reason_code)
+            if getattr(self, "_stopping", False):
+                log.info("desconectado do broker")
+            else:
+                log.warning("desconectado do broker (%s); reconectando...", reason_code)
         self.connected = False
 
     def _on_message(self, client, userdata, msg):

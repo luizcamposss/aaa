@@ -15,6 +15,7 @@ from typing import Optional
 SATISFIES = {
     "ON": {"ON", "SUBINDO"},
     "OFF": {"OFF", "DESCENDO"},
+    "STOP": {"PARADA", "ON", "OFF"},   # qualquer estado com o motor parado
 }
 
 

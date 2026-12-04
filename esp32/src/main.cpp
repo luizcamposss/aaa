@@ -1,5 +1,5 @@
 // Firmware da mesa ajustável
-// Recebe ON/OFF via MQTT e aciona o motor da mesa por tempo:
+// Recebe ON/OFF/STOP via MQTT e aciona o motor da mesa por tempo (ou até a chave de fim de curso):
 //   ON  -> D26 (SUBIR)  acionado por TEMPO_SUBIDA_MS
 //   OFF -> D25 (DESCER) acionado por TEMPO_DESCIDA_MS
 // Os dois pinos nunca ficam ativos juntos. Estado seguro = ambos LOW (motor parado).
@@ -58,6 +58,34 @@ static void aplicarSaidas(Movimento m) {
   escreverSaida(PIN_DESCER, false);
   if (m == Movimento::SUBINDO) escreverSaida(PIN_SUBIR, true);
   if (m == Movimento::DESCENDO) escreverSaida(PIN_DESCER, true);
+}
+
+// ---------------------------------------------------------------------------
+// Chaves de fim de curso (com debounce)
+// ---------------------------------------------------------------------------
+
+struct ChaveFim {
+  uint8_t pino;
+  const char *nome;
+  bool acionada;        // estado estável (após debounce)
+  bool leituraAnterior;
+  uint32_t mudouEmMs;
+};
+
+static ChaveFim fimTopo = {PIN_FIM_TOPO, "TOPO", false, false, 0};
+static ChaveFim fimBase = {PIN_FIM_BASE, "BASE", false, false, 0};
+
+static void lerChave(ChaveFim &c) {
+  if (!USAR_FIM_DE_CURSO) return;
+  bool leitura = digitalRead(c.pino) == LOW;  // NA para o GND, pull-up interno
+  uint32_t agora = millis();
+  if (leitura != c.leituraAnterior) {
+    c.leituraAnterior = leitura;
+    c.mudouEmMs = agora;
+  } else if (leitura != c.acionada && agora - c.mudouEmMs >= FIM_CURSO_DEBOUNCE_MS) {
+    c.acionada = leitura;
+    Serial.printf("[FIM] chave %s %s\n", c.nome, leitura ? "ACIONADA" : "liberada");
+  }
 }
 
 static const char *textoStatus() {
@@ -123,6 +151,13 @@ static void solicitarMovimento(Movimento m) {
     Serial.println("[MESA] ja esta na posicao pedida, ignorado");
     return;
   }
+  ChaveFim &limite = (m == Movimento::SUBINDO) ? fimTopo : fimBase;
+  if (limite.acionada) {
+    if (movimento != Movimento::PARADO) pararMotor("reversao");
+    posicao = alvo;
+    Serial.printf("[FIM] chave %s ja acionada, nao move\n", limite.nome);
+    return;
+  }
 
   if (movimento != Movimento::PARADO) {
     // Sentido oposto em andamento: para, espera a pausa e só então inverte
@@ -134,6 +169,36 @@ static void solicitarMovimento(Movimento m) {
 // Chamado no loop: timers de fim de curso e de reversão
 static void cuidarMotor() {
   uint32_t agora = millis();
+  lerChave(fimTopo);
+  lerChave(fimBase);
+
+  // Fim de curso: para na hora, no sentido do movimento (o outro sentido continua livre)
+  if (movimento == Movimento::SUBINDO && fimTopo.acionada) {
+    movimento = Movimento::PARADO;
+    paradoDesdeMs = agora;
+    aplicarSaidas(Movimento::PARADO);
+    posicao = Posicao::ALTA;
+    Serial.println("[FIM] TOPO alcancado, mesa ALTA");
+    publicarStatus();
+    return;
+  }
+  if (movimento == Movimento::DESCENDO && fimBase.acionada) {
+    movimento = Movimento::PARADO;
+    paradoDesdeMs = agora;
+    aplicarSaidas(Movimento::PARADO);
+    posicao = Posicao::BAIXA;
+    Serial.println("[FIM] BASE alcancada, mesa BAIXA");
+    publicarStatus();
+    return;
+  }
+  // Parada com uma chave acionada: a posição é conhecida
+  if (movimento == Movimento::PARADO && pendente == Movimento::PARADO) {
+    Posicao p = fimTopo.acionada ? Posicao::ALTA : fimBase.acionada ? Posicao::BAIXA : posicao;
+    if (p != posicao) {
+      posicao = p;
+      publicarStatus();
+    }
+  }
 
   if (movimento == Movimento::PARADO && pendente != Movimento::PARADO) {
     if (agora - paradoDesdeMs >= PAUSA_REVERSAO_MS) iniciarMovimento(pendente);
@@ -310,6 +375,10 @@ void setup() {
   aplicarSaidas(Movimento::PARADO);
   pinMode(PIN_LED_STATUS, OUTPUT);
   digitalWrite(PIN_LED_STATUS, LOW);
+  if (USAR_FIM_DE_CURSO) {
+    pinMode(PIN_FIM_TOPO, INPUT_PULLUP);
+    pinMode(PIN_FIM_BASE, INPUT_PULLUP);
+  }
   paradoDesdeMs = millis();
 
   Serial.begin(115200);
@@ -321,6 +390,9 @@ void setup() {
   Serial.printf("[MESA] D%u (subir) e D%u (descer) inativos, motor parado\n", PIN_SUBIR, PIN_DESCER);
   Serial.printf("[MESA] curso: subida %lu ms, descida %lu ms\n",
                 (unsigned long)TEMPO_SUBIDA_MS, (unsigned long)TEMPO_DESCIDA_MS);
+  if (USAR_FIM_DE_CURSO)
+    Serial.printf("[FIM] chaves de fim de curso: topo D%u, base D%u (NA para o GND)\n",
+                  PIN_FIM_TOPO, PIN_FIM_BASE);
 
   uint8_t mac[6];
   WiFi.macAddress(mac);
